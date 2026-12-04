@@ -1,0 +1,73 @@
+name: jobpilot
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: jobpilot
+      POSTGRES_USER: jobpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobpilot -d jobpilot"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build: ./backend
+    volumes:
+      - ./local-data:/run/jobpilot-local:ro
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      PGHOST: db
+      PGDATABASE: jobpilot
+      PGUSER: jobpilot
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      GEMINI_FREE_TIER_CONFIRMED: ${GEMINI_FREE_TIER_CONFIRMED:-false}
+      ALIO_SYNC_INTERVAL_MINUTES: ${ALIO_SYNC_INTERVAL_MINUTES:-0}
+      ALIO_SYNC_MAX_POSTINGS: ${ALIO_SYNC_MAX_POSTINGS:-20}
+      ALIO_SYNC_MAX_PAGES: ${ALIO_SYNC_MAX_PAGES:-3}
+      ALIO_SYNC_ONGOING_ONLY: ${ALIO_SYNC_ONGOING_ONLY:-true}
+      JOBKOREA_WORKER: http://jobkorea-worker:8091/collect
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+    networks: [default, collector]
+  jobkorea-worker:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.jobkorea
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    shm_size: 256mb
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1024m
+    pids_limit: 160
+    networks: [collector]
+    restart: unless-stopped
+  web:
+    build: ./web
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      API_ORIGIN: http://api:8000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3030}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  data:
+networks:
+  collector:

@@ -1,0 +1,87 @@
+import { expect, test } from "@playwright/test";
+
+test("실제 Lever 카탈로그에서 분석하고 PDF와 텍스트를 개인 결과에 보완한다", async ({ page, context, request }) => {
+  test.skip(!process.env.LIVE_CATALOG, "테스트 DB에 실제 Lever 피드를 먼저 수집해야 합니다.");
+  test.setTimeout(90000);
+  const listing = await (await request.get("/api/catalog?platform=Lever")).json();
+  expect(listing.total).toBeGreaterThan(0);
+  const posting = listing.items.find((job: {materials: string; title: string}) =>
+    job.materials === "본문 확보" && job.title === "Backend Developer, Java/Kotlin");
+  expect(posting).toBeTruthy();
+  expect(posting.source_url).toMatch(/^https:\/\/jobs\.lever\.co\/clovirtualfashion\//);
+  const {example} = await (await request.get("/api/workspace")).json();
+  expect((await request.put("/api/profile", {data: {items: example.items}})).ok()).toBe(true);
+  await page.goto("/");
+  await page.getByRole("button", {name: /^Lever/}).click();
+  await expect(page.getByRole("button", {name: /^Lever/})).toHaveAttribute("aria-pressed", "true");
+  const row = page.locator(`a[href="#catalog/${posting.id}"]`);
+  await expect(row).toContainText(posting.title);
+  await page.screenshot({path: "test-results/catalog-live.png"});
+  await row.click();
+  await expect(page.getByRole("heading", {name: posting.title, exact: true})).toBeVisible();
+  await expect(page.getByRole("link", {name: "플랫폼 원문"})).toHaveAttribute("href", posting.source_url);
+  await page.reload();
+  await page.getByRole("button", {name: "내 프로필로 분석"}).click();
+  await expect(page.getByRole("heading", {name: "분석 자료"})).toBeVisible({timeout: 20000});
+  await expect(page.locator(".conditionlist button").first()).toBeVisible();
+  await page.locator(".conditionlist button").first().click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.screenshot({path: "test-results/catalog-evidence.png"});
+  await page.getByRole("button", {name: "닫기", exact: true}).click();
+  const original = page.url();
+  const privateDuty = "Review reliability documentation with the release coordinator";
+  const fixture = await context.newPage();
+  await fixture.setContent(`<h1>Supplement for selected posting</h1><h2>Responsibilities</h2><p>${privateDuty}</p>`);
+  const pdf = await fixture.pdf();
+  await fixture.close();
+  await page.getByText("자료 상세 및 문서 보완", {exact: true}).click();
+  await page.getByLabel("공고문·직무기술서 추가").setInputFiles({name: "supplement-test.pdf", mimeType: "application/pdf", buffer: pdf});
+  await page.getByRole("button", {name: "선택한 문서로 보완"}).click();
+  await page.getByRole("button", {name: "같은 공고로 확인하고 보완"}).click();
+  await expect(page.getByText("이전 버전과 달라진 내용")).toBeVisible({timeout: 30000});
+  await expect(page.locator(".revision-changes")).toContainText("supplement-test.pdf");
+  await expect(page.locator(".revision-changes")).toContainText(privateDuty);
+  const version = page.url();
+  expect(version).not.toBe(original);
+  expect((await request.get("/api/catalog/" + posting.id)).ok()).toBeTruthy();
+  expect(await (await request.get("/api/catalog/" + posting.id)).text()).not.toContain(privateDuty);
+  await page.getByText("자료 상세 및 문서 보완", {exact: true}).click();
+  await page.getByLabel("보완할 공고 텍스트").fill("주요업무\nRecord test summaries with the integration team");
+  await page.getByRole("button", {name: "추가 자료로 보완"}).click();
+  await page.getByRole("button", {name: "같은 공고로 확인하고 보완"}).click();
+  await expect(page.locator(".revision-changes")).toContainText("사용자 확인 텍스트", {timeout: 20000});
+  await page.setViewportSize({width: 390, height: 844});
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({path: "test-results/catalog-revision-mobile.png"});
+  await page.goto(original);
+  await expect(page.getByRole("heading", {name: "분석 자료"})).toBeVisible();
+  await expect(page.locator(".dutytable")).not.toContainText(privateDuty);
+  await page.goto("/#catalog/" + posting.id);
+  await expect(page.getByRole("link", {name: "내 최근 결과"})).toBeVisible();
+  await page.screenshot({path: "test-results/catalog-detail-mobile.png"});
+  await page.goto("/#catalog");
+  await page.getByRole("button", {name: /^잡코리아/}).click();
+  await expect(page.getByRole("button", {name: /^잡코리아/})).toHaveAttribute("aria-pressed", "true");
+});
+
+for (const [platform, selection] of [["사람인", "LIVE_SARAMIN_ID"], ["잡코리아", "LIVE_JOBKOREA_ID"]]) {
+  test(`${platform} 실공고의 목록·상세·분석·근거`, async ({ page, request }) => {
+    const id = process.env[selection];
+    test.skip(!id, `${selection}에 로컬에 수집한 실제 카탈로그 UUID 지정`);
+    await page.goto("/#catalog");
+    await page.getByRole("button", { name: new RegExp(`^${platform}`) }).click();
+    const row = page.locator(`a[href="#catalog/${id}"]`);
+    await expect(row).toContainText("본문 확보");
+    await row.click();
+    await expect(page.getByText("HTML · 본문 확보", { exact: true })).toBeVisible();
+    const detail = await (await request.get(`/api/catalog/${id}`)).json();
+    await expect(page.getByRole("link", { name: "플랫폼 원문" })).toHaveAttribute("href", detail.source_url);
+    await page.getByRole("button", { name: "내 프로필로 분석" }).click();
+    await expect(page.getByRole("heading", { name: "핵심 업무와 내 경험" })).toBeVisible({ timeout: 30000 });
+    await page.getByRole("button", { name: /업무 근거 보기/ }).first().click();
+    const evidence = page.getByRole("dialog");
+    await expect(evidence.getByRole("heading", { name: "공고 근거" })).toBeVisible();
+    await expect(evidence.getByRole("heading", { name: "프로필 근거" })).toBeVisible();
+    await expect(evidence.locator("mark").first()).toBeVisible();
+  });
+}

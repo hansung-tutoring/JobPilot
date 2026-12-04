@@ -1,0 +1,9 @@
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-cjk ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /worker
+RUN npm install --no-audit --no-fund --omit=dev playwright@1.65.1
+COPY scripts/collect-jobkorea.mjs scripts/jobkorea-worker.mjs ./
+ENV HOME=/tmp XDG_CONFIG_HOME=/tmp XDG_CACHE_HOME=/tmp
+USER node
+CMD ["node", "jobkorea-worker.mjs"]
