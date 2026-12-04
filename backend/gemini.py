@@ -87,7 +87,7 @@ def payload_for(system, data, limit):
     schema = DeepDraft.model_json_schema()
     schema["$defs"]["Citation"] = {
         "type": "object",
-        "properties": {"evidence_id": {"type": "string", "enum": list(refs)}},
+        "properties": {"evidence_id": {"type": "string"}},
         "required": ["evidence_id"], "additionalProperties": False,
     }
     quotes = dict(data["posting_lines"])
@@ -102,7 +102,7 @@ def payload_for(system, data, limit):
         definition = schema["$defs"][name]
         del definition["properties"]["line"]
         definition["required"].remove("line")
-        definition["properties"]["posting_item_id"] = {"type":"string", "enum":list(items)}
+        definition["properties"]["posting_item_id"] = {"type": "string"}
         definition["required"].append("posting_item_id")
     for field in ("conditions", "relevance"):
         del schema["properties"][field]
@@ -197,7 +197,13 @@ async def generate(model, payload):
         if status in (401, 402, 403, 404):
             raise GeminiError("Gemini 키·프로젝트·모델의 무료 접근이 거부됐습니다. 결제나 다른 모델로 전환하지 않았습니다.") from None
         if status == 400:
-            raise GeminiError("Gemini가 요청 또는 구조화 형식을 거절했습니다. 키와 모델 설정을 확인하세요.") from None
+            try:
+                message = str(exc.response.json().get("error", {}).get("message", "")).lower()
+            except (ValueError, AttributeError):
+                message = ""
+            if "schema" in message and any(word in message for word in ("complex", "too many", "states")):
+                raise GeminiError("Gemini가 응답 스키마 복잡도 한도를 초과했다고 응답했습니다. (HTTP 400)") from None
+            raise GeminiError("Gemini가 요청 또는 구조화 형식을 거절했습니다. (HTTP 400)") from None
         raise GeminiError("Gemini 서비스의 응답 오류입니다. 자동으로 다시 호출하지 않았습니다.") from None
     except httpx.TimeoutException:
         raise GeminiError("Gemini 응답 시간이 초과됐습니다. 자동으로 다시 호출하지 않았습니다.") from None

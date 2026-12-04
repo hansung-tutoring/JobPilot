@@ -5,54 +5,20 @@ test.beforeEach(async ({ request }) => {
   expect((await request.put("/api/profile", { data: { items: data.example.items } })).ok()).toBeTruthy();
 });
 
-test("신고된 원티드·잡코리아 URL과 사람인 지원 범위, 출처 보존을 확인한다", async ({ page }) => {
+test("지원하지 않는 원티드 주소로 분석을 만들지 않고 보완 화면을 연다", async ({ page }) => {
   const wanted = "https://www.wanted.co.kr/wd/396190";
-  const jobkorea = "https://www.jobkorea.co.kr/Recruit/GI_Read/50352489?Oem_Code=C1&logpath=1&stext=%EC%95%88%EB%93%9C%EB%A1%9C%EC%9D%B4%EB%93%9C&listno=6&sc=630";
   await page.goto("/#posting");
   const url = page.getByLabel("채용공고 URL");
-  await expect(page.getByText("URL 자동 분석: Lever·잡알리오 공개 상세 공고")).toBeVisible();
   await url.fill("http://careers.example.org/job");
   await url.press("Enter");
   await expect(page.getByRole("main").getByRole("alert")).toContainText("HTTPS");
-  const openDirect = page.getByRole("button", { name: "텍스트 직접 입력" });
-  await openDirect.click();
-  await page.getByLabel("채용공고 텍스트").fill("다른 공고의 직접 입력 초안");
-  await openDirect.click();
-  await url.fill("https://www.saramin.co.kr/zf_user/jobs/list/job-category");
-  await page.getByRole("button", { name: "분석하기", exact: true }).click();
-  await expect(page.locator(".blocked")).toContainText("공고 목록에서 분석 가능");
-  await expect(page.getByRole("link", { name: "원문 열기" })).toBeVisible();
-  await expect(page.getByLabel("채용공고 텍스트")).toHaveCount(0);
-  for (const [address, platform, status, reason, image] of [
-    [wanted, "원티드", "앱에서 수집 보류", "HTTP 403", "wanted"],
-    [jobkorea, "잡코리아", "공고 목록에서 분석 가능", "저장된 카탈로그 공고", "jobkorea"],
-  ]) {
-    await url.fill(address);
-    await url.press("Enter");
-    await expect(page.locator(".blocked")).toContainText(status);
-    await expect(page.locator(".blocked")).toContainText(platform);
-    await expect(page.locator(".blocked")).toContainText(reason);
-    await expect(page.getByRole("link", { name: "원문 열기" })).toHaveAttribute("href", address);
-    await expect(page.getByLabel("채용공고 텍스트")).toHaveCount(0);
-    await page.screenshot({ path: `test-results/source-${image}.png` });
-  }
-  await page.getByRole("button", { name: "본문 붙여넣기", exact: true }).click();
-  const body = page.getByLabel("채용공고 텍스트");
-  await expect(body).toBeFocused();
-  await expect(body).toHaveValue("");
-  await body.fill("  ");
-  const run = page.getByRole("button", { name: "이 본문으로 분석" });
-  await expect(run).toBeDisabled();
-  await body.fill("잡코리아 직접 입력 테스트 공고\n필수조건\nJava 사용 경험");
-  await run.click();
-  await expect(page.getByRole("heading", { name: "필수조건 충족" })).toBeVisible();
-  await expect(page.locator(".metaline")).toContainText("잡코리아");
-  await expect(page.locator(".metaline")).toContainText("사용자 직접 입력");
-  await expect(page.getByRole("link", { name: "공고 원문 열기" })).toHaveAttribute("href", jobkorea);
-  await expect(page.locator(".match")).toContainText("산출 보류");
-  await page.goto("/#history");
-  await page.getByRole("button", { name: /^잡코리아 \d/ }).click();
-  await expect(page.locator(".history .tablerow").first()).toContainText("잡코리아 직접 입력 테스트 공고");
+  await url.fill(wanted);
+  await url.press("Enter");
+  await expect(page).toHaveURL(/#catalog\/[\da-f-]+\/supplement$/);
+  await expect(page.getByRole("link", { name: "플랫폼 원문" })).toHaveAttribute("href", wanted);
+  await expect(page.getByLabel("확인한 공고 텍스트")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "이 공고에 자료 보완" })).toBeVisible();
 });
 
 for (const mobile of [false, true]) {

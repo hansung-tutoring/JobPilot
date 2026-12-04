@@ -239,13 +239,16 @@ def finish(db, run):
             ELSE 'failed' END, current_id=NULL, finished_at=now() WHERE id=%s AND status='running'""", (run["id"],))
 
 
-async def jobkorea_events(limit, keyword):
+async def jobkorea_events(limit, keyword, *, detail_id=None):
     address = os.getenv("JOBKOREA_WORKER")
     if not address:
         raise FetchError("잡코리아 내부 브라우저 작업자가 설정되지 않았습니다.", "worker_unavailable")
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(65, connect=4)) as client:
-            async with client.stream("POST", address, json={"keyword": keyword, "limit": limit}) as response:
+            options = {"keyword": keyword, "limit": limit}
+            if detail_id is not None:
+                options["detailId"] = detail_id
+            async with client.stream("POST", address, json=options) as response:
                 if response.status_code != 200:
                     raise FetchError("잡코리아 내부 브라우저 작업자가 실행을 받지 못했습니다.", "worker_unavailable")
                 async for raw in response.aiter_lines():

@@ -325,15 +325,16 @@ class FlowTests(unittest.TestCase):
                     "&logpath=1&stext=%EC%95%88%EB%93%9C%EB%A1%9C%EC%9D%B4%EB%93%9C&listno=6&sc=630")
         blocked = [
             ("https://www.wanted.co.kr/wd/396190", "원티드", "integration_required"),
-            (jobkorea, "잡코리아", "catalog_only"),
             ("https://m.saramin.co.kr/zf_user/jobs", "사람인", "catalog_only"),
             ("https://jobkorea.co.kr.example.org/posting", "기타", "unsupported_source"),
         ]
         with patch("posting_fetch.get_page", side_effect=AssertionError("unexpected request")):
             for url, label, code in blocked:
                 result = c.post("/analyses/from-url", json={"url": url}).json()
-                self.assertEqual((result["id"], result["source_url"], result["platform"]), (None, url, label))
-                self.assertEqual(result["reason_code"], code)
+                self.assertIsNone(result["id"])
+                detail = c.get("/catalog/" + result["catalog_id"]).json()
+                self.assertEqual((detail["source_url"], detail["platform"]), (url, label))
+                self.assertFalse(detail["can_analyze_body"])
             self.assertEqual(c.post("/analyses/from-url", json={"url": "https://127.0.0.1/job"}).status_code, 422)
         self.assertEqual(len(c.get("/workspace").json()["history"]), before)
         c.put("/profile", json={"items": []})
@@ -352,6 +353,32 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((saved["platform"], saved["source_url"], saved["source_manual"]), ("잡코리아", jobkorea, True))
         history = c.get("/workspace").json()["history"]
         self.assertEqual(next(h["platform"] for h in history if h["id"] == manual), "잡코리아")
+
+    def test_direct_jobkorea_uses_one_detail_and_keeps_identity_for_supplement(self):
+        c = self.client
+        c.put("/profile", json={"items": SAMPLE_PROFILE})
+        url = "https://www.jobkorea.co.kr/Recruit/GI_Read/98987654"
+
+        async def unavailable(limit, keyword, *, detail_id):
+            self.assertEqual((limit, keyword, detail_id), (1, "", "98987654"))
+            yield {"type": "issue", "code": "iframe_missing", "reason": "공고 프레임 미확보"}
+
+        before = len(c.get("/workspace").json()["history"])
+        with patch("app.korean_sync.jobkorea_events", unavailable):
+            original = c.post("/analyses/from-url", json={"url": url, "mode": "llm"}).json()
+            repeated = c.post("/analyses/from-url", json={"url": url + "?logpath=1"}).json()
+        self.assertIsNone(original["id"])
+        self.assertEqual(original, repeated)
+        self.assertEqual(len(c.get("/workspace").json()["history"]), before)
+        cid = original["catalog_id"]
+        self.assertEqual(c.get("/catalog/" + cid).json()["collection_issue"]["code"], "iframe_missing")
+        draft = {"catalog_id": cid, "preview_only": True, "text": SAMPLE_BODY}
+        self.assertTrue(c.post("/analyses/documents", json=draft).json().get("confirmation"))
+        preview = c.post("/analyses/documents", json=draft | {"confirm_unverified": True})
+        self.assertIsNotNone(preview.json().get("preview"), preview.status_code)
+        result = c.post("/analyses/documents", json={"catalog_id": cid, "use_saved_draft": True}).json()
+        saved = self.wait_for(result["id"], "done")
+        self.assertEqual((saved["catalog_id"], saved["source_url"]), (cid, url))
 
     def test_revision_preserves_original_and_rejects_failed_document(self):
         from document_input import DocumentError

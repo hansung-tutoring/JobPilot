@@ -54,7 +54,7 @@ async function proxy(
         headers: { "Content-Type": "application/json" },
         body: body || undefined,
         cache: "no-store",
-        signal: AbortSignal.timeout(path === "analyses/documents" ? 145000 : path === "analyses/from-url" || path.endsWith("/analyze") ? 75000
+        signal: AbortSignal.timeout(path === "analyses/documents" || path === "analyses/from-url" ? 145000 : path.endsWith("/analyze") ? 75000
           : path === "postings/preview" ? 20000 : 9000),
       },
     );

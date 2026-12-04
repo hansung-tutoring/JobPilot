@@ -21,7 +21,6 @@ import {
 } from "lucide-react";
 import { Heading } from "./heading";
 import { SectionPreview } from "./sections";
-import { DocumentPicker, DocumentResult, encodeFiles, validFiles } from "./materials";
 import {
   api,
   errorText,
@@ -362,7 +361,7 @@ const collectionLabels: Record<string, string> = {
   extraction_failed: "본문 추출 실패", size_limit: "크기 제한 초과", timeout: "수집 시간 초과",
   rate_limited: "사이트 요청 제한", document_required: "문서 자료 필요",
 };
-type URLResult = { id: string } | ({ id: null } & BlockedPosting);
+type URLResult = { id: string } | { id: null; catalog_id: string; roles?: string[] } | ({ id: null } & BlockedPosting);
 
 export function PostingEditor({ initial }: Props) {
   const saved = initial.posting;
@@ -370,8 +369,6 @@ export function PostingEditor({ initial }: Props) {
   const [directBody, setDirectBody] = useState(saved?.method === "paste" ? saved.body : "");
   const [linkedBody, setLinkedBody] = useState("");
   const [blocked, setBlocked] = useState<BlockedPosting | null>(null);
-  const [files, setFiles] = useState<File[]>([]);
-  const [confirm, setConfirm] = useState("");
   const [manual, setManual] = useState(false);
   const [editing, setEditing] = useState(true);
   const [mode, setMode] = useState<Mode | null>(null);
@@ -391,14 +388,11 @@ export function PostingEditor({ initial }: Props) {
     setBusy(via);
     setNotice("");
     try {
-      let result: URLResult | DocumentResult;
+      let result: URLResult;
       if (via === "fetch") {
         setBlocked(null);
         setManual(false);
-        result = files.length ? await api<DocumentResult>("analyses/documents", "POST", {
-          url: address.trim(), mode: effectiveMode, confirm_unverified: !!confirm,
-          documents: await encodeFiles(files),
-        }) : await api<URLResult>("analyses/from-url", "POST", {
+        result = await api<URLResult>("analyses/from-url", "POST", {
           url: address.trim(), mode: effectiveMode,
         });
       } else {
@@ -407,9 +401,11 @@ export function PostingEditor({ initial }: Props) {
         });
         result = await api<{ id: string }>("analyses", "POST", { posting_id: posting.id, mode: effectiveMode });
       }
-      if ("confirmation" in result) {
-        setConfirm(result.confirmation);
-      } else if (result.id === null) {
+      if (result.id === null) {
+        if ("catalog_id" in result) {
+          if (location.hash === route) go(`catalog/${result.catalog_id}${result.roles?.length ? "" : "/supplement"}`);
+          return;
+        }
         setLinkedBody("");
         setBlocked(result);
       } else if (location.hash === route) go("review/" + result.id);
@@ -431,18 +427,16 @@ export function PostingEditor({ initial }: Props) {
             <input type="url" id="posting-url" maxLength={2048} placeholder="https://"
               value={address} disabled={!!busy} onChange={(event) => {
                 setAddress(event.target.value);
-                setConfirm("");
                 if (blocked) setManual(false);
                 setBlocked(null);
                 setNotice("");
               }} />
             <button className="primary" disabled={!!busy || !address.trim()}>
               {busy === "fetch" ? <LoaderCircle className="spin" size={17} /> : <ScanLine size={17} />}
-              {busy === "fetch" ? "공고 확인 중…" : confirm ? "같은 공고로 확인하고 분석" : "분석하기"}
+              {busy === "fetch" ? "공고 확인 중…" : "분석하기"}
             </button>
           </div>
-          <small className="urlscope">URL 자동 분석: Lever·잡알리오 공개 상세 공고</small>
-          {confirm && <p className="notice" role="status">{confirm}</p>}
+          <small className="urlscope">사람인·잡코리아·잡알리오·Lever 공개 상세 공고. 본문을 읽지 못하면 같은 공고에서 자료를 보완할 수 있어요.</small>
         </form>
         {busy === "fetch" && <div role="status" className="urlstatus">공고 확인 중 <ArrowRight size={14} /> 분석 대기</div>}
         {blocked && (
@@ -470,22 +464,6 @@ export function PostingEditor({ initial }: Props) {
         )}
         {notice && <p className="notice" role="alert">{notice}</p>}
         <div className="urltools">
-          <details className="modeoptions">
-            <summary>문서로 보완{files.length > 0 && " · " + files.length + "개 선택됨"}</summary>
-            <DocumentPicker disabled={!!busy} onChange={(next) => {
-              setConfirm("");
-              try {
-                validFiles(next);
-                setFiles(next);
-                setNotice("");
-              } catch (error) {
-                setFiles([]);
-                setNotice(errorText(error));
-              }
-            }} />
-            {!!files.length && <button type="button" className="secondary" disabled={!!busy}
-              onClick={() => { setFiles([]); setConfirm(""); }}>문서 선택 해제</button>}
-          </details>
           {!blocked && (
             <button className="secondary" disabled={!!busy} aria-expanded={manual} onClick={() => setManual(!manual)}>
               <FileText size={15} />텍스트 직접 입력

@@ -239,6 +239,10 @@ export function CatalogDetail({ id, workspace, openSupplement }: { id: string; w
       if (result.id) go("review/" + result.id);
       else {
         setChoices(result.roles ?? []);
+        if (!result.roles?.length) {
+          setError("공고 내용을 자동으로 읽지 못했어요. PDF·이미지 또는 텍스트를 추가해 분석할 수 있어요.");
+          document.getElementById("catalog-supplement")?.scrollIntoView();
+        }
         setRole("");
         setBusy(false);
       }

@@ -39,7 +39,7 @@ test("이미지 OCR로 같은 보고서를 보완하고 이전 결과와 근거�
   await expect(page.locator(".dutytable tbody tr")).toHaveCount(2);
 });
 
-test("민간 미지원 URL에 PDF를 함께 넣으면 URL 수집 성공으로 표시하지 않는다", async ({ page, context }) => {
+test("민간 미지원 URL의 같은 공고에 PDF를 보완해 분석한다", async ({ page, context }) => {
   test.setTimeout(60000);
   const fixture = await context.newPage();
   await fixture.setContent("<h1>Application Engineer</h1><h2>Requirements</h2><p>Experience reviewing application changes and testing APIs</p><h2>Responsibilities</h2><p>Maintain service documentation and engineer integrations</p>");
@@ -47,13 +47,18 @@ test("민간 미지원 URL에 PDF를 함께 넣으면 URL 수집 성공으로 �
   await fixture.close();
   await page.goto("/#posting");
   await page.getByLabel("채용공고 URL").fill("https://www.wanted.co.kr/wd/396190");
-  await page.getByText("문서로 보완", { exact: true }).click();
-  await page.getByLabel("공고문·직무기술서 추가").setInputFiles({ name: "notice.pdf", mimeType: "application/pdf", buffer: pdf });
   await page.getByRole("button", { name: "분석하기", exact: true }).click();
-  await page.getByRole("button", { name: "같은 공고로 확인하고 분석" }).click();
-  await expect(page.locator(".metaline")).toContainText("PDF 기반");
-  await expect(page.locator(".material-status")).toContainText("URL 본문 미확보");
-  await expect(page.locator(".conditionlist")).toContainText("Experience reviewing application changes");
+  await expect(page).toHaveURL(/#catalog\/[\da-f-]+\/supplement$/);
+  const catalog = page.url().split("/").at(-2);
+  await page.getByLabel("공고문·직무기술서 추가").setInputFiles({ name: "notice.pdf", mimeType: "application/pdf", buffer: pdf });
+  await page.getByRole("button", { name: "자료 저장 및 추출" }).click();
+  await page.getByRole("button", { name: "같은 공고임을 확인하고 저장" }).click();
+  await page.getByRole("button", { name: "보완한 자료로 내 프로필 분석" }).click();
+  await expect(page).toHaveURL(/#review\/[\da-f-]+$/);
+  const id = page.url().split("/").at(-1);
+  const result = await (await page.request.get("/api/analyses/" + id)).json();
+  expect(result.catalog_id).toBe(catalog);
+  expect(result.body).toContain("Experience reviewing application changes");
 });
 
 test("스크린샷에 나온 두 모집분야를 조건 건수에서 분리한다", async ({ page, request }) => {

@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +21,9 @@ from psycopg.types.json import Jsonb
 
 from analysis import AnalysisFailure, analyze, llm_request
 from gemini import configuration_error, configured_model
+import alio
 import korean_sync
+from korean_catalog import BOARD, saramin_detail, saramin_page
 from catalog import (ADAPTERS, FIELDS as CATALOG_FIELDS, OPEN_NOTICE, SOURCE_CHECKS, VISIBLE,
                      alio_settings, configured_int, mark_interrupted_runs, material_state, material_status, run_alio_sync)
 from document_input import DocumentError, extract_document
@@ -514,10 +517,89 @@ async def analyze_catalog(identifier: UUID, data: CatalogStart, user=Depends(own
 
 @api.post("/analyses/from-url")
 async def analyze_url(data: URLStart, user=Depends(owner)):
-    fetched = await resolve_url(data.url)
-    if not fetched.get("body"):
-        return fetched
-    return await persist_fetched(user, fetched, data.mode)
+    try:
+        url = public_url(data.url)
+    except FetchError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    label, board, key, canonical = direct_identity(url)
+    async with direct_url_slot:
+        with db() as conn:
+            prior = conn.execute("SELECT id, body, attachments, source_coverage FROM catalog_postings "
+                                 "WHERE platform=%s AND board=%s AND external_id=%s", (label, board, key)).fetchone()
+        if prior and (material_state(prior["body"], prior["source_coverage"]) == "body_ready" or prior["attachments"]):
+            identifier = prior["id"]
+        else:
+            identifier = await capture_direct(label, board, key, canonical, user)
+    row = await asyncio.to_thread(catalog_row, identifier)
+    groups = index_sections(row["body"])
+    if not row["attachments"] and not any(entries(groups, s) for s in ("주요업무", "필수조건", "우대사항")):
+        return {"id": None, "catalog_id": identifier}
+    result = await analyze_catalog(identifier, CatalogStart(mode=data.mode), user)
+    return result | {"catalog_id": identifier}
+
+
+direct_url_slot = asyncio.Semaphore(1)
+
+
+def direct_identity(url):
+    label = platform(url)
+    if url.host in {"www.saramin.co.kr", "saramin.co.kr"} and url.path in {"/zf_user/jobs/view", "/zf_user/jobs/relay/view"}:
+        ids = url.params.get_list("rec_idx")
+        if len(ids) == 1 and re.fullmatch(r"[1-9][0-9]{0,11}", ids[0]):
+            return label, BOARD, ids[0], f"https://www.saramin.co.kr/zf_user/jobs/view?rec_idx={ids[0]}"
+    if url.host in {"www.jobkorea.co.kr", "jobkorea.co.kr"}:
+        match = re.fullmatch(r"/Recruit/GI_Read/([1-9][0-9]{0,11})/?", url.path, re.I)
+        if match:
+            return label, BOARD, match[1], f"https://www.jobkorea.co.kr/Recruit/GI_Read/{match[1]}"
+    if key := alio.notice_id(url) or alio.BOHUN_NOTICES.get(alio.bohun_id(url)):
+        return "잡알리오", "official", key, alio.canonical(key)
+    return label, "direct-url", digest(str(url)), str(url)
+
+
+async def capture_direct(label, board, key, canonical, user):
+    issue, body, attachments = None, "", []
+    try:
+        if board == BOARD:
+            async with asyncio.timeout(75):
+                if label == "사람인":
+                    raw, charset = await saramin_page(public_url(canonical))
+                    data = await asyncio.to_thread(saramin_detail, raw, charset, allow_partial=True)
+                else:
+                    data = None
+                    async for event in korean_sync.jobkorea_events(1, "", detail_id=key):
+                        if event["type"] == "issue":
+                            raise FetchError(event["reason"], event["code"])
+                        if event["type"] == "result" and event["id"] == key:
+                            data = event["data"]
+                    if data is None:
+                        raise FetchError("같은 공고의 상세 본문을 받지 못했습니다.", "body_not_found")
+                data, _ = await korean_sync.prepare_capture(label, data)
+            with db() as conn:
+                korean_sync.stage(conn, label, key, data)
+        else:
+            fetched = await resolve_url(canonical)
+            body, attachments = fetched.get("body", ""), fetched.get("attachments", [])
+            if not body:
+                issue = {"code": fetched["collection_state"], "reason": fetched["reason"]}
+    except (FetchError, TimeoutError) as exc:
+        issue = ({"code": exc.code, "reason": str(exc)} if isinstance(exc, FetchError) else
+                 {"code": "timeout", "reason": "공고 자료 확인 시간이 초과되었습니다."})
+    groups = index_sections(body)
+    def first(name, default=None):
+        return next((r["quote"] for r in entries(groups, name)), default)
+
+    with db() as conn:
+        conn.execute("""INSERT INTO catalog_postings
+            (id,platform,board,external_id,title,company,source_url,body,attachments,collection_issue,domestic,deadline)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (platform,board,external_id) DO UPDATE SET
+              title=excluded.title,company=excluded.company,body=excluded.body,attachments=excluded.attachments,
+              deadline=excluded.deadline,domestic=excluded.domestic,collection_issue=NULL,material_changed_at=now()
+            WHERE catalog_postings.body='' AND excluded.body<>''""",
+            (uuid4(), label, board, key, first("직무명", "URL 공고"), first("회사", "기관 미확보"), canonical, body,
+             Jsonb(attachments), Jsonb(issue) if issue else None, board == "official" and bool(body), first("마감")))
+        return conn.execute("SELECT id FROM catalog_postings WHERE platform=%s AND board=%s AND external_id=%s",
+                            (label, board, key)).fetchone()["id"]
 
 
 async def persist_fetched(user, fetched, mode, *, catalog_id=None, extra_issues=(), role=None, material_at=None):
@@ -525,13 +607,16 @@ async def persist_fetched(user, fetched, mode, *, catalog_id=None, extra_issues=
     issues = [*extra_issues, *issues]
     if catalog_id:
         try:
-            _, report = assemble(sources, role)
+            assembled, report = assemble(sources, role)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if role and role not in report["roles"]:
             raise HTTPException(422, "이 공고에서 확인된 모집분야를 선택하세요.")
         if report["role_required"]:
             return {"id": None, "roles": report["roles"], "role_unresolved": report["role_unresolved"]}
+        scoped = index_sections(assembled)
+        if report["role_unresolved"] or not any(entries(scoped, s) for s in ("주요업무", "필수조건", "우대사항")):
+            return {"id": None, "issues": issues, "role_unresolved": report["role_unresolved"]}
     return await asyncio.to_thread(persist, user, sources, fetched["source_url"], mode, None, role,
                                    issues, status, catalog_id, material_at, fetched.get("capture_text"))
 
@@ -639,7 +724,8 @@ async def revise(data: SourceUpdate, user=Depends(owner)):
                 raise HTTPException(422, str(exc)) from exc
             source = (reviewed_ocr_text(data.text, reviewed_image) if reviewed_image else
                       url_source(data.text, material_url, "사용자 확인 텍스트")) | {"id": text_id, "format": "text"}
-            match = compatibility(sources[0], source)
+            baseline = sources or added
+            match = compatibility(baseline[0], source) if baseline else "unverified"
             if match == "different":
                 raise HTTPException(409, "공고번호·기관·모집분야가 다른 텍스트입니다. 기존 결과에 합치지 않았습니다.")
             if not any(extract_rows(source)[0][s] for s in ("주요업무", "필수조건", "우대사항", "마감", "제출물", "채용절차")):
