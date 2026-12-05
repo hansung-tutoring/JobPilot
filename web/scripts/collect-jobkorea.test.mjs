@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { detailId, matchesFrame, readBody } from './collect-jobkorea.mjs';
+import { detailId, matchesFrame, positionRenderRequest, readBody } from './collect-jobkorea.mjs';
+
+test('allows only the browser-rendered action for the same public detail URL', () => {
+  const url = 'https://www.jobkorea.co.kr/Recruit/GI_Read/123?logpath=1';
+  const request = { method: () => 'POST', isNavigationRequest: () => false, resourceType: () => 'fetch',
+    headers: () => ({ 'next-action': 'example' }), url: () => url };
+  assert.ok(positionRenderRequest(request, url));
+  assert.ok(positionRenderRequest({ ...request, url: () => url.split('?')[0] }, url + '&positionId=sample'));
+  assert.ok(!positionRenderRequest(request, url.replace('123', '456')));
+  assert.ok(!positionRenderRequest({ ...request, headers: () => ({}) }, url));
+  assert.ok(!positionRenderRequest({ ...request, isNavigationRequest: () => true }, url));
+});
 
 test('matches a public detail link and a rendered iframe for the same ID', () => {
   assert.equal(detailId('/Recruit/GI_Read/123?logpath=1'), '123');

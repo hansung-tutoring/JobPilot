@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 const ORIGIN = 'https://www.jobkorea.co.kr';
 const FRAME = 'iframe[title="상세 모집 요강"]';
 const INTRO = 'iframe[title="공고 소개"][srcdoc]:not([src])';
+const POSITION = 'section[aria-labelledby] [data-sentry-component="PositionDetail"] iframe[title="포지션 소개"][srcdoc]:not([src])';
 const DETAIL = '.view-content.view-detail';
 const ACCESS_CODES = new Set([401, 403, 429]);
 const ACCESS_PATH = /\/login|captcha|challenge|\/auth(?:\/|$)/i;
@@ -28,6 +29,13 @@ export function matchesFrame(value, id) {
   const url = new URL(value);
   return url.origin === ORIGIN && /^\/Recruit\/GI_Read_Comt_Ifrm$/i.test(url.pathname)
     && url.searchParams.getAll('Gno').length === 1 && url.searchParams.get('Gno') === id;
+}
+
+export function positionRenderRequest(request, pageUrl) {
+  return request.method() === 'POST' && !request.isNavigationRequest() &&
+    request.resourceType() === 'fetch' && Boolean(request.headers()['next-action']) &&
+    Boolean(detailId(pageUrl)) && detailId(request.url()) === detailId(pageUrl) &&
+    new URL(request.url()).pathname === new URL(pageUrl).pathname;
 }
 
 async function open(page, url) {
@@ -176,9 +184,29 @@ async function extract(page, item, restricted) {
       if (await body.evaluate(n => n.ownerDocument.URL) !== 'about:srcdoc') {
         throw new CollectionError('identity_mismatch', '공고 소개 프레임이 다른 주소로 이동했습니다.');
       }
-      const capture = await body.evaluate(readBody);
       const count = await page.getByRole('heading', { name: /총\s*\d+\s*개의 포지션/ }).first().innerText();
-      return { ...await metadata(), ...capture, role_matrix: capture.role_matrix || Number(count.match(/\d+/)?.[0]) !== 1 };
+      const capture = await body.evaluate(readBody);
+      if (Number(count.match(/\d+/)?.[0]) !== 1) return { ...await metadata(), ...capture, role_matrix: true };
+      const position = page.locator(POSITION);
+      try {
+        await position.first().waitFor({ state: 'visible', timeout: 8500 });
+        if (await position.count() !== 1 || detailId(page.url()) !== item.id) {
+          throw new CollectionError('identity_mismatch', '상세 공고와 포지션 프레임의 범위를 확인하지 못했습니다.');
+        }
+        const positionBody = position.contentFrame().locator('body');
+        await positionBody.locator('p,div,li,img,table').first().waitFor({ state: 'attached', timeout: 4500 });
+        if (await positionBody.evaluate(n => n.ownerDocument.URL) !== 'about:srcdoc') {
+          throw new CollectionError('identity_mismatch', '포지션 소개 프레임이 다른 주소로 이동했습니다.');
+        }
+        const details = await positionBody.evaluate(readBody);
+        return { ...await metadata(), ...details, tokens: [...details.tokens, ['', true], ...capture.tokens],
+          images: [...details.images, ...capture.images], raw_truncated: details.raw_truncated || capture.raw_truncated,
+          role_matrix: details.role_matrix || capture.role_matrix };
+      } catch (err) {
+        if (err.name !== 'TimeoutError') throw err;
+        return { ...await metadata(), ...capture, issue: { code: 'position_body_unavailable',
+          reason: '공고 소개를 읽었지만 별도 포지션 소개의 업무·자격 자료는 확인하지 못했습니다.' } };
+      }
     }
     await content.waitFor({ state: 'attached', timeout: 8500 });
     frame = await (await iframe.elementHandle()).contentFrame();
@@ -227,7 +255,7 @@ export async function collectJobkorea({ keyword, limit, executablePath, signal, 
       const u = new URL(request.url());
       const firstParty = u.protocol === 'https:' && !u.port &&
         (u.hostname === 'jobkorea.co.kr' || u.hostname.endsWith('.jobkorea.co.kr'));
-      if (!firstParty || request.method() !== 'GET' ||
+      if (!firstParty || (request.method() !== 'GET' && !positionRenderRequest(request, request.frame().url())) ||
           (request.isNavigationRequest() && u.origin !== ORIGIN)) await route.abort();
       else await route.continue();
     });

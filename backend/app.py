@@ -598,6 +598,10 @@ async def capture_direct(label, board, key, canonical, user):
             WHERE catalog_postings.body='' AND excluded.body<>''""",
             (uuid4(), label, board, key, first("직무명", "URL 공고"), first("회사", "기관 미확보"), canonical, body,
              Jsonb(attachments), Jsonb(issue) if issue else None, board == "official" and bool(body), first("마감")))
+        if issue and board == "direct-url":
+            conn.execute("""UPDATE catalog_postings SET collection_issue=%s
+                WHERE platform=%s AND board=%s AND external_id=%s AND body=''
+                  AND collection_issue IS DISTINCT FROM %s""", (Jsonb(issue), label, board, key, Jsonb(issue)))
         return conn.execute("SELECT id FROM catalog_postings WHERE platform=%s AND board=%s AND external_id=%s",
                             (label, board, key)).fetchone()["id"]
 

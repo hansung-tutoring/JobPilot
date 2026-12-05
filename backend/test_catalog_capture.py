@@ -15,6 +15,17 @@ from posting_fetch import FetchError
 from posting_sources import assemble, extract_rows, reviewed_ocr_text, url_source
 
 
+class PositionHeadingTests(unittest.TestCase):
+    def test_position_headings_separate_core_and_tooling(self):
+        self.assertEqual(classify([
+            ("이런 업무를 해요 (담당 업무)", True), ("서비스 개발", False),
+            ("[기술 환경]", True), ("Kotlin", False),
+            ("이런 분들을 찾고 있어요 (지원 자격)", True), ("[경력]", True), ("유관 경력 2년", False),
+            ("이런 분이면 더 좋아요 (우대 조건)", True), ("SQL 활용", False),
+        ]), [["주요업무", ["서비스 개발"]], ["기술·도구", ["Kotlin"]],
+             ["필수조건", ["유관 경력 2년"]], ["우대사항", ["SQL 활용"]]])
+
+
 class BodyCaptureTests(unittest.TestCase):
     def test_legacy_saramin_table_and_list_and_raw_are_separate(self):
         html = '''<div class="jv_detail"><div class="user_content">
