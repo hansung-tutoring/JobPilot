@@ -115,6 +115,8 @@ class ModelContractTests(unittest.IsolatedAsyncioTestCase):
         small = llm_request(row)[0]["generationConfig"]["responseJsonSchema"]
         larger = row | {"body": SAMPLE_BODY + "\n## 주요업무\n" + "\n".join(f"서비스 {i} 운영" for i in range(35))}
         large = llm_request(larger)[0]["generationConfig"]["responseJsonSchema"]
+        for key in ("minItems", "maxItems"):
+            self.assertGreater(large["properties"]["findings"].pop(key), small["properties"]["findings"].pop(key))
         self.assertEqual(small, large)
 
     async def test_structured_completion_and_invalid_citation(self):
