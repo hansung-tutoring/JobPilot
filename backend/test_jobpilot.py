@@ -28,13 +28,13 @@ def gemini_completion(draft, prompt, *, bad_ref=False):
     for row in output["conditions"] + output["relevance"] + notes["highlights"] + notes["priorities"] + notes["interview"]:
         row["evidence"] = [{"evidence_id": "unknown" if bad_ref else index[(ref["item_id"], ref["field"])]}
                            for ref in row["evidence"]]
-    findings = {}
+    findings = []
     for field in ("conditions", "relevance"):
         for row in output.pop(field):
             section = row.pop("kind") if field == "conditions" else "주요업무"
             item = posting_item_id(section, row.pop("quote"))
             by_line[row.pop("line")] = item
-            findings[item] = row
+            findings.append(row | {"posting_item_id": item})
     for group in notes.values():
         for note in group:
             note["posting_item_id"] = by_line[note.pop("line")]
@@ -110,6 +110,13 @@ class EvidenceTests(unittest.TestCase):
 
 
 class ModelContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_findings_schema_size_does_not_grow_with_posting_items(self):
+        row = dict(mode="llm", model=DEFAULT_MODEL, as_of=date(2026, 11, 21), body=SAMPLE_BODY, profile=SAMPLE_PROFILE)
+        small = llm_request(row)[0]["generationConfig"]["responseJsonSchema"]
+        larger = row | {"body": SAMPLE_BODY + "\n## 주요업무\n" + "\n".join(f"서비스 {i} 운영" for i in range(35))}
+        large = llm_request(larger)[0]["generationConfig"]["responseJsonSchema"]
+        self.assertEqual(small, large)
+
     async def test_structured_completion_and_invalid_citation(self):
         row = dict(mode="llm", model=DEFAULT_MODEL, as_of=date(2026, 11, 21),
                    body=SAMPLE_BODY, profile=SAMPLE_PROFILE)

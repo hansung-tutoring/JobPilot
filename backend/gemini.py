@@ -98,6 +98,8 @@ def payload_for(system, data, limit):
         for field in ("quote", "line", *(("kind",) if kind == "Finding" else ())):
             del definition["properties"][field]
             definition["required"].remove(field)
+        definition["properties"]["posting_item_id"] = {"type": "string"}
+        definition["required"].append("posting_item_id")
     for name in ("WorkNote", "Highlight", "Priority", "Interview", "EmployerQuestion"):
         definition = schema["$defs"][name]
         del definition["properties"]["line"]
@@ -107,14 +109,14 @@ def payload_for(system, data, limit):
     for field in ("conditions", "relevance"):
         del schema["properties"][field]
         schema["required"].remove(field)
-    schema["properties"]["findings"] = {"type":"object", "additionalProperties":False, "required":list(items),
-        "properties":{key:{"$ref":"#/$defs/" + ("Relevance" if item[0]=="주요업무" else "Finding")} for key,item in items.items()}}
+    schema["properties"]["findings"] = {"type": "array", "items": {"anyOf": [
+        {"$ref": "#/$defs/Finding"}, {"$ref": "#/$defs/Relevance"}]}}
     schema["required"].append("findings")
     payload = {
         "systemInstruction": {"parts": [{"text": system + """
 프로필 이름·기관·프로젝트 명칭·기간의 원본은 가렸다. 프로젝트 이름을 지어내지 말고 수행 내용으로 설명한다.
 employment는 프로필 항목 ID별 계산된 회사 경력 만근 개월 수다. 날짜 대신 이 값을 참고하고, 근거는 프로필에 남은 실제 업무 또는 학력 상태 등의 문구를 인용한다.
-공고 평가 findings에는 posting_items의 모든 키를 정확히 한 번씩 사용한다. 공고 문장이나 분류는 쓰지 않는다. insights는 같은 posting_item_id를 참조한다. 프로필 근거는 evidence_index의 evidence_id만 선택한다. 원문은 서버가 연결한다.
+공고 평가 findings는 배열이다. posting_items의 각 키를 posting_item_id로 정확히 한 번씩 넣는다. 주요업무는 연결 유형 kind를 사용하고, 지원조건은 verdict, reason, follow_up을 사용한다. 공고 문장이나 지원조건 분류는 쓰지 않는다. insights는 같은 posting_item_id를 참조한다. 프로필 근거는 evidence_index의 evidence_id만 선택한다. 원문은 서버가 연결한다.
 학교 또는 프로젝트 이름 대신 기술과 실제 업무를 사용하고, 질문을 만들 수 있는 업무와 경험이 있으면 면접 연습 질문에 포함한다."""}]},
         "contents": [{"role": "user", "parts": [{"text": json.dumps({**data, "posting_items": {
             key: {"section":item[0], "text":item[2]} for key,item in items.items()},
@@ -134,7 +136,17 @@ def posting_item_id(section, quote):
 def restore_citations(draft, refs, aliases, items):
     try:
         notes = draft["insights"]
-        findings = draft.pop("findings")
+        raw_findings = draft.pop("findings")
+        if not isinstance(raw_findings, list):
+            raise ValidationIssue("posting_id", "findings", "invalid_collection")
+        findings = {}
+        for entry in raw_findings:
+            key = entry.pop("posting_item_id", None) if isinstance(entry, dict) else None
+            if not isinstance(key, str) or not re.fullmatch(r"J[0-9a-f]{16}", key):
+                raise ValidationIssue("posting_id", "findings", "invalid_posting_id")
+            if key in findings:
+                raise ValidationIssue("posting_id", "findings", "duplicate_posting_id", key)
+            findings[key] = entry
         if set(findings) != set(items):
             missing = ",".join(sorted(set(items) - set(findings))[:5])
             extra = ",".join(sorted(k for k in set(findings) - set(items) if re.fullmatch(r"J[0-9a-f]{16}", k))[:5])
